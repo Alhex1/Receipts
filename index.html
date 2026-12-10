@@ -75,6 +75,7 @@ dialog::backdrop{background:#0008}.prev{max-width:100%;max-height:220px;border-r
 <script>
 const CATS=["Materials","Contractor / labour","Travel","Fuel","Meals","Office","Software","Professional fees","Utilities","Insurance","Other"];
 const $=id=>document.getElementById(id);
+const fmtD=d=>d.split("-").reverse().join("/");
 const sym=c=>({GBP:"£",EUR:"€",USD:"$"}[c]||c+" ");
 const money=(n,c="GBP")=>sym(c)+(Number(n)||0).toFixed(2);
 let items=[],col=null,assets=null,sample=null,dl=null,cloud=false,queue=[],cur=null;
@@ -102,13 +103,22 @@ function parseReceipt(text){
  let vat=0;
  if(vc.length){const t=total/6,c=vc.filter(x=>Math.abs(x-t)<=t*.3);vat=c.length?c.reduce((a,b)=>Math.abs(b-t)<Math.abs(a-t)?b:a):vc[0]}
  let date="";
- const M={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
- const ok=(y,m,d)=>y>=2000&&y<=2100&&m>=1&&m<=12&&d>=1&&d<=31;
- const iso=(y,m,d)=>y+"-"+String(m).padStart(2,"0")+"-"+String(d).padStart(2,"0");
- for(const l of lines){let m;
-  if(m=l.match(/(?<!\d)(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?!\d)/)){if(ok(+m[1],+m[2],+m[3])){date=iso(+m[1],+m[2],+m[3]);break}}
-  if(m=l.match(/(?<!\d)(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})(?!\d)/)){const y=m[3].length===2?2000+ +m[3]:+m[3];if(ok(y,+m[2],+m[1])){date=iso(y,+m[2],+m[1]);break}}
-  if(m=l.match(/(?<!\d)(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(\d{2,4})(?!\d)/i)){const y=m[3].length===2?2000+ +m[3]:+m[3];if(ok(y,M[m[2].toLowerCase()],+m[1])){date=iso(y,M[m[2].toLowerCase()],+m[1]);break}}
+ {
+  const M={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+  const now=new Date(),hi=new Date(now.getTime()+3*864e5),lo=new Date(now.getFullYear()-10,0,1);
+  const iso=(y,m,d)=>y+"-"+String(m).padStart(2,"0")+"-"+String(d).padStart(2,"0");
+  const chk=(y,m,d)=>{if(y<100)y+=2000;if(m>12&&d<=12)[m,d]=[d,m];if(m<1||m>12||d<1||d>31)return "";const t=new Date(y,m-1,d);if(t.getMonth()!==m-1||t>hi||t<lo)return "";return iso(y,m,d)};
+  const fix=l=>l.replace(/(?<=\d)[Oo]|[Oo](?=\d)/g,"0").replace(/(?<=\d)[lI|]|[lI|](?=\d)/g,"1");
+  const cands=[];
+  for(const raw of lines){const l=fix(raw),pri=/date|dated|issued|tax point/i.test(raw)?0:1;let m,r="";
+   const MN="jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec";
+   if(m=l.match(/(?<!\d)(\d{4})\s*[-\/.]\s*(\d{1,2})\s*[-\/.]\s*(\d{1,2})(?!\d)/))r=chk(+m[1],+m[2],+m[3]);
+   if(!r&&(m=l.match(/(?<!\d)(\d{1,2})\s*[-\/.,]\s*(\d{1,2})\s*[-\/.,]\s*(\d{4}|\d{2})(?!\d)/)))r=chk(+m[3],+m[2],+m[1]);
+   if(!r&&(m=l.match(new RegExp("(?<!\\d)(\\d{1,2})\\s*(?:st|nd|rd|th)?[\\s\\-.\\/]*("+MN+")[a-z]*[\\s\\-.\\/,]*(\\d{4}|\\d{2})(?!\\d)","i"))))r=chk(+m[3],M[m[2].toLowerCase()],+m[1]);
+   if(!r&&(m=l.match(new RegExp("("+MN+")[a-z]*\\.?\\s*(\\d{1,2})(?:st|nd|rd|th)?,?\\s*(\\d{4})(?!\\d)","i"))))r=chk(+m[3],M[m[1].toLowerCase()],+m[2]);
+   if(r)cands.push([pri,r]);
+  }
+  cands.sort((a,b)=>a[0]-b[0]);if(cands.length)date=cands[0][1];
  }
  let vendor="";
  for(const l of lines.slice(0,8)){
@@ -203,8 +213,8 @@ async function next(){
    x=await sample.json("Read this receipt image. The vendor is the shop or business trading name (logo or top line), never an address, card-terminal text or slogan. Return ONLY JSON in this format: {\"vendor\":string,\"date\":\"YYYY-MM-DD\" or \"\",\"total\":number (gross total paid),\"vat\":number (VAT/tax amount, 0 if none shown),\"currency\":\"GBP\"|\"EUR\"|\"USD\"|other 3-letter code,\"category\":one of "+JSON.stringify(CATS)+",\"payment\":\"Card\"|\"Cash\"|\"Bank transfer\"|\"Other\",\"ref\":receipt or invoice number or \"\",\"note\":short description of what was bought}. Use null or \"\" for anything not visible; never guess numbers.",{images:[cur.blob],raw:f,modelTier:"quick"});
   }catch(e){$("status").textContent="Automatic reading failed ("+((e&&e.code)||"error")+"). Enter details by hand."}
  }
- if(sample&&!x.vendor&&!$("status").textContent.includes("failed"))$("status").textContent="Vendor not detected. Please check the details.";
- openForm({id:cur.id,date:x.date||new Date().toISOString().slice(0,10),vendor:x.vendor||"",category:CATS.includes(x.category)?x.category:"Other",payment:x.payment||"Card",total:x.total??"",vat:x.vat??0,currency:(x.currency||"GBP").toUpperCase(),ref:x.ref||"",note:x.note||""},URL.createObjectURL(cur.blob),true);
+ let miss="";if(sample&&!$("status").textContent.includes("failed")){const m=[!x.vendor&&"vendor",!x.date&&"date",!x.total&&"total"].filter(Boolean);if(m.length)miss="Not detected: "+m.join(", ")+". Please enter or check."}
+ openForm({id:cur.id,date:x.date||"",vendor:x.vendor||"",category:CATS.includes(x.category)?x.category:"Other",payment:x.payment||"Card",total:x.total??"",vat:x.vat??0,currency:(x.currency||"GBP").toUpperCase(),ref:x.ref||"",note:x.note||""},URL.createObjectURL(cur.blob),true);if(miss)$("eErr").textContent=miss;
 }
 
 /* form */
@@ -267,7 +277,7 @@ function render(){
   const im=document.createElement("img");im.alt="";if(r.img&&(r.img.startsWith("data:image/")||r.img.startsWith("/_blob/"))){im.src=r.img;im.style.cursor="zoom-in";im.onclick=ev=>{ev.stopPropagation();view(r.img)}}row.append(im);
   const m=document.createElement("div");m.className="m";
   const a=document.createElement("div");a.textContent=r.vendor;
-  const s=document.createElement("div");s.className="sub";s.textContent=r.date+" · "+r.category+(r.note?" · "+r.note:"");
+  const s=document.createElement("div");s.className="sub";s.textContent=fmtD(r.date)+" · "+r.category+(r.note?" · "+r.note:"");
   m.append(a,s);
   const am=document.createElement("div");am.className="amt";am.textContent=money(r.total,r.currency);
   row.append(m,am);row.onclick=()=>{confirmDel=false;$("bDel").textContent="Delete";openForm(r,r.img,false)};list.append(row)});
@@ -280,7 +290,7 @@ const cell=s=>{s=String(s??"");if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.re
 $("exp").onclick=async()=>{
  const L=filtered().slice().reverse();if(!L.length){$("status").textContent="Nothing to export for the current filters.";return}
  const H=["Date","Vendor","Category","Description","Net","VAT","Total","Currency","Payment","Receipt no."];
- const rows=[H,...L.map(r=>[r.date,r.vendor,r.category,r.note,(r.net??(r.total-r.vat)).toFixed(2),r.vat.toFixed(2),r.total.toFixed(2),r.currency,r.payment,r.ref])];
+ const rows=[H,...L.map(r=>[fmtD(r.date),r.vendor,r.category,r.note,(r.net??(r.total-r.vat)).toFixed(2),r.vat.toFixed(2),r.total.toFixed(2),r.currency,r.payment,r.ref])];
  const csv="\ufeff"+rows.map(r=>r.map(cell).join(",")).join("\r\n");
  const name="ameg-property-receipts-"+($("fFY").value?fyLabel(+$("fFY").value).replace("/","-"):"all-years")+".csv";
  try{const P=window.Capacitor&&Capacitor.Plugins;if(!(P&&P.Filesystem&&P.Share))throw 0;const w=await P.Filesystem.writeFile({path:name,data:csv,directory:"CACHE",encoding:"utf8"});await P.Share.share({title:name,url:w.uri})}
