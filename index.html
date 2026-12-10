@@ -54,6 +54,7 @@ dialog::backdrop{background:#0008}.prev{max-width:100%;max-height:220px;border-r
 
 <dialog id="dlg"><form method="dialog" id="frm" onsubmit="return false">
 <img id="prev" class="prev" alt="Receipt">
+<details id="rawD" style="display:none;margin-bottom:10px"><summary class="sub">Text read from receipt</summary><pre id="rawT" class="sub" style="white-space:pre-wrap;max-height:140px;overflow:auto"></pre></details>
 <div class="grid">
 <div><label>Date</label><input type="date" id="eDate"></div>
 <div><label>Vendor</label><input id="eVen"></div>
@@ -127,6 +128,18 @@ function parseReceipt(text){
  return{vendor,date,total,vat,currency,category,payment,ref,note:""};
 }
 
+async function prep(file){
+ const b=await shrink(file,2600,.95),im=await createImageBitmap(b),cv=document.createElement("canvas");
+ cv.width=im.width;cv.height=im.height;const x=cv.getContext("2d");x.drawImage(im,0,0);
+ const d=x.getImageData(0,0,cv.width,cv.height),p=d.data,n=p.length/4,h=new Uint32Array(256);
+ for(let i=0;i<p.length;i+=4){const g=(p[i]*.3+p[i+1]*.59+p[i+2]*.11)|0;p[i]=g;h[g]++}
+ let c=0,lo=0,hi=255;for(let i=0;i<256;i++){c+=h[i];if(c>n*.01){lo=i;break}}
+ c=0;for(let i=255;i>=0;i--){c+=h[i];if(c>n*.01){hi=i;break}}
+ const k=255/Math.max(1,hi-lo);
+ for(let i=0;i<p.length;i+=4){const v=Math.max(0,Math.min(255,(p[i]-lo)*k));p[i]=p[i+1]=p[i+2]=v}
+ x.putImageData(d,0,0);return new Promise(r=>cv.toBlob(r,"image/jpeg",.95));
+}
+let lastText="";
 let tw=null;
 function loadScript(u){return new Promise((res,rej)=>{if(window.Tesseract)return res();const s=document.createElement("script");s.src=u;s.onload=res;s.onerror=()=>rej({code:"ocr_unavailable"});document.head.append(s)})}
 async function ocrJson(file){
@@ -136,9 +149,9 @@ async function ocrJson(file){
    tw=await Tesseract.createWorker("eng",1,{workerPath:"https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",corePath:"https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",langPath:"https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int"});
   }
   $("status").textContent="Reading receipt on this device…";
-  const img=await shrink(file,2600,.92);
-  return parseReceipt((await tw.recognize(img)).data.text);
- }catch(e){tw=null;throw {code:(e&&e.code)||"ocr_failed"}}
+  const img=await prep(file);
+  const tx=(await tw.recognize(img)).data.text;lastText=tx;return parseReceipt(tx);
+ }catch(e){tw=null;throw {code:(e&&e.code)||String((e&&e.message)||e).slice(0,80)}}
 }
 const KEY="rv.key";
 async function aiJson(prompt,blob){
@@ -184,7 +197,7 @@ async function next(){
  cur={id:"r"+Date.now().toString(36)+Math.random().toString(36).slice(2,6),blob:null,fields:{}};
  $("status").textContent="Reading receipt…"+(queue.length?" ("+queue.length+" more queued)":"");
  try{cur.blob=await shrink(f,1600,.8)}catch(e){$("status").textContent=e.message;cur=null;return next()}
- let x={};
+ let x={};lastText="";
  if(sample){
   try{
    x=await sample.json("Read this receipt image. The vendor is the shop or business trading name (logo or top line), never an address, card-terminal text or slogan. Return ONLY JSON in this format: {\"vendor\":string,\"date\":\"YYYY-MM-DD\" or \"\",\"total\":number (gross total paid),\"vat\":number (VAT/tax amount, 0 if none shown),\"currency\":\"GBP\"|\"EUR\"|\"USD\"|other 3-letter code,\"category\":one of "+JSON.stringify(CATS)+",\"payment\":\"Card\"|\"Cash\"|\"Bank transfer\"|\"Other\",\"ref\":receipt or invoice number or \"\",\"note\":short description of what was bought}. Use null or \"\" for anything not visible; never guess numbers.",{images:[cur.blob],raw:f,modelTier:"quick"});
@@ -197,7 +210,7 @@ async function next(){
 /* form */
 let editing=null,isNew=false;
 function openForm(r,imgSrc,nw){
- editing=r;isNew=nw;$("prev").src=imgSrc||"";$("prev").style.display=imgSrc?"block":"none";
+ editing=r;isNew=nw;$("rawT").textContent=nw?lastText:"";$("rawD").style.display=nw&&lastText?"block":"none";$("prev").src=imgSrc||"";$("prev").style.display=imgSrc?"block":"none";
  $("eDate").value=r.date;$("eVen").value=r.vendor;$("eCat").value=r.category;$("ePay").value=r.payment;$("eTot").value=r.total;$("eVat").value=r.vat;$("eCur").value=r.currency;$("eRef").value=r.ref;$("eNote").value=r.note;$("eErr").textContent="";
  $("bDel").style.display=nw?"none":"";$("dlg").showModal();
 }
