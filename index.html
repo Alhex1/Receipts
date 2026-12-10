@@ -68,7 +68,7 @@ dialog::backdrop{background:#0008}.prev{max-width:100%;max-height:220px;border-r
 <div id="eErr" class="err sub"></div>
 <div class="acts"><button id="bDel" type="button" class="err">Delete</button><button id="bCan" type="button">Cancel</button><button id="bSave" type="button" class="pri">Save</button></div>
 </form></dialog>
-<dialog id="cfgD"><label>Anthropic API key (stored on this device only)</label><input id="kIn" type="password" autocomplete="off"><label style="margin-top:10px">Financial year starts</label><select id="fyS"><option value="04-06">6 April (UK tax year)</option><option value="04-01">1 April</option></select><div class="acts" style="justify-content:flex-start"><button id="bk" type="button">Back up all data</button><label class="btn" style="margin:0;color:var(--tx);font-size:15px">Restore<input id="rs" type="file" accept=".json,application/json" hidden></label></div><div class="acts"><button id="kCan" type="button">Cancel</button><button id="kSave" type="button" class="pri">Save</button></div></dialog>
+<dialog id="cfgD"><label>Anthropic API key (optional, more accurate; stored on this device only)</label><input id="kIn" type="password" autocomplete="off"><label style="margin-top:10px">Financial year starts</label><select id="fyS"><option value="04-06">6 April (UK tax year)</option><option value="04-01">1 April</option></select><div class="acts" style="justify-content:flex-start"><button id="bk" type="button">Back up all data</button><label class="btn" style="margin:0;color:var(--tx);font-size:15px">Restore<input id="rs" type="file" accept=".json,application/json" hidden></label></div><div class="acts"><button id="kCan" type="button">Cancel</button><button id="kSave" type="button" class="pri">Save</button></div></dialog>
 <dialog id="vw"><button class="x" id="vx" type="button">Close</button><img id="vi" alt="Receipt copy"></dialog>
 
 <script>
@@ -87,6 +87,59 @@ const idb=()=>new Promise((res,rej)=>{const q=indexedDB.open("amegreceipts",1);q
 async function idbGet(k){const d=await idb();return new Promise((res,rej)=>{const r=d.transaction("kv").objectStore("kv").get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
 async function idbSet(k,v){const d=await idb();return new Promise((res,rej)=>{const t=d.transaction("kv","readwrite");t.objectStore("kv").put(v,k);t.oncomplete=()=>res();t.onerror=()=>rej(t.error)})}
 function saveLocal(){idbSet("items",items).catch(()=>{$("status").textContent="Could not save to device storage."})}
+/* on-device reader */
+function parseReceipt(text){
+ const lines=text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+ const money=l=>[...l.matchAll(/(?<![\d.,])(\d{1,6}[.,]\d{2})(?!\d)/g)].map(m=>parseFloat(m[1].replace(",",".")));
+ let tot=[];
+ lines.forEach(l=>{if(/\b(total|amount due|balance due|to pay|amount paid|grand total)\b/i.test(l)&&!/sub\s*-?\s*total|\bvat\b|\btax\b|\bnet\b/i.test(l))tot.push(...money(l))});
+ if(!tot.length)lines.forEach(l=>{if(/visa|master|amex|contactless|debit|credit|cash|paid/i.test(l))tot.push(...money(l))});
+ if(!tot.length)lines.forEach(l=>tot.push(...money(l)));
+ const total=tot.length?Math.max(...tot):0;
+ let vc=[];
+ lines.forEach(l=>{if(/\b(vat|tax)\b/i.test(l)&&!/\b(vat|tax)\s*(no|number|reg|id)\b/i.test(l))vc.push(...money(l).filter(x=>x<total&&x>0))});
+ let vat=0;
+ if(vc.length){const t=total/6,c=vc.filter(x=>Math.abs(x-t)<=t*.3);vat=c.length?c.reduce((a,b)=>Math.abs(b-t)<Math.abs(a-t)?b:a):vc[0]}
+ let date="";
+ const M={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+ const ok=(y,m,d)=>y>=2000&&y<=2100&&m>=1&&m<=12&&d>=1&&d<=31;
+ const iso=(y,m,d)=>y+"-"+String(m).padStart(2,"0")+"-"+String(d).padStart(2,"0");
+ for(const l of lines){let m;
+  if(m=l.match(/(?<!\d)(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?!\d)/)){if(ok(+m[1],+m[2],+m[3])){date=iso(+m[1],+m[2],+m[3]);break}}
+  if(m=l.match(/(?<!\d)(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})(?!\d)/)){const y=m[3].length===2?2000+ +m[3]:+m[3];if(ok(y,+m[2],+m[1])){date=iso(y,+m[2],+m[1]);break}}
+  if(m=l.match(/(?<!\d)(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+(\d{2,4})(?!\d)/i)){const y=m[3].length===2?2000+ +m[3]:+m[3];if(ok(y,M[m[2].toLowerCase()],+m[1])){date=iso(y,M[m[2].toLowerCase()],+m[1]);break}}
+ }
+ let vendor="";
+ for(const l of lines.slice(0,8)){
+  const al=(l.match(/[A-Za-z]/g)||[]).length;
+  if(al<3||al/l.length<.6)continue;
+  if(/^(tax invoice|invoice|receipt|vat|tel|phone|www|http|welcome|thank|customer copy|duplicate)/i.test(l))continue;
+  if(/^\d+\s|\b(road|rd|street|lane|avenue|unit|high st|park|way|drive)\b|\b[A-Z]{1,2}\d{1,2}[A-Z]?\s?\d[A-Z]{2}\b/i.test(l))continue;
+  vendor=l.replace(/[^\w&'.,\- ]/g,"").trim();break}
+ if(vendor&&vendor===vendor.toUpperCase())vendor=vendor.toLowerCase().replace(/(^|\s)(\w)/g,(a,b,c)=>b+c.toUpperCase());
+ const low=text.toLowerCase();
+ const K=[["Fuel",/\b(shell|bp|esso|texaco|petrol|diesel|unleaded|fuel)\b/],["Materials",/screwfix|b&q|wickes|toolstation|travis perkins|jewson|selco|homebase|plumb|timber|builders/],["Meals",/costa|starbucks|pret|mcdonald|restaurant|caf[eé]|coffee|kitchen|pizza|greggs/],["Travel",/trainline|tfl|uber|parking|\bncp\b|railway|rail|taxi|\btrain\b/],["Office",/staples|ryman|stationery|paper|printer|ink/],["Software",/subscription|software|licen[cs]e|hosting/]];
+ let category="Other";for(const[c,r]of K)if(r.test(low)){category=c;break}
+ const payment=/\bcash\b/i.test(text)&&!/visa|master|amex|contactless|debit|credit|card/i.test(text)?"Cash":"Card";
+ let ref="";const rm=text.match(/(?:receipt|rcpt|invoice|inv|order|transaction|trans|ref)\s*(?:no\.?|number|num|#)?\s*[:#.]?\s*([A-Z0-9][A-Z0-9\-\/]{3,})/i);
+ if(rm&&/\d/.test(rm[1]))ref=rm[1];
+ const currency=/€/.test(text)?"EUR":/\$/.test(text)?"USD":"GBP";
+ return{vendor,date,total,vat,currency,category,payment,ref,note:""};
+}
+
+let tw=null;
+function loadScript(u){return new Promise((res,rej)=>{if(window.Tesseract)return res();const s=document.createElement("script");s.src=u;s.onload=res;s.onerror=()=>rej({code:"ocr_unavailable"});document.head.append(s)})}
+async function ocrJson(file){
+ try{
+  if(!tw){$("status").textContent="Preparing on-device reader (first use needs internet)…";
+   await loadScript("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js");
+   tw=await Tesseract.createWorker("eng",1,{workerPath:"https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",corePath:"https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",langPath:"https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int"});
+  }
+  $("status").textContent="Reading receipt on this device…";
+  const img=await shrink(file,2600,.92);
+  return parseReceipt((await tw.recognize(img)).data.text);
+ }catch(e){tw=null;throw {code:(e&&e.code)||"ocr_failed"}}
+}
 const KEY="rv.key";
 async function aiJson(prompt,blob){
  const key=localStorage.getItem(KEY);if(!key)throw {code:"no_api_key"};
@@ -97,14 +150,14 @@ async function aiJson(prompt,blob){
  return JSON.parse(d.content.filter(c=>c.type==="text").map(c=>c.text).join("").replace(/```json|```/g,"").trim());
 }
 async function init(){
- sample={json:(p,o)=>aiJson(p,o.images[0])};
+ sample={json:async(p,o)=>{if(localStorage.getItem(KEY)){try{return await aiJson(p,o.images[0])}catch(e){}}return ocrJson(o.raw)}};
  try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
  try{items=(await idbGet("items"))||[]}catch(e){items=[]}
  render();
- $("mode").textContent="Records are stored on this device only. Export a CSV regularly as a backup."+(localStorage.getItem(KEY)?"":" Open ⚙ and add an API key to enable automatic reading.");
+ $("mode").textContent="Records are stored on this device only. Export a CSV regularly as a backup."+(localStorage.getItem(KEY)?" Reading uses your API key.":" Reading runs on this device and is less accurate, so check every receipt.");
 }
 $("cfg").onclick=()=>{$("kIn").value=localStorage.getItem(KEY)||"";$("fyS").value=FYS();$("cfgD").showModal()};
-$("kSave").onclick=()=>{const v=$("kIn").value.trim();if(v)localStorage.setItem(KEY,v);else localStorage.removeItem(KEY);localStorage.setItem("rv.fy",$("fyS").value);$("cfgD").close();render()};
+$("kSave").onclick=()=>{const v=$("kIn").value.trim();if(v)localStorage.setItem(KEY,v);else localStorage.removeItem(KEY);localStorage.setItem("rv.fy",$("fyS").value);$("cfgD").close();init()};
 $("kCan").onclick=()=>$("cfgD").close();
 async function persist(r){
  const i=items.findIndex(x=>x.id===r.id);
@@ -134,7 +187,7 @@ async function next(){
  let x={};
  if(sample){
   try{
-   x=await sample.json("Read this receipt image. The vendor is the shop or business trading name (logo or top line), never an address, card-terminal text or slogan. Return ONLY JSON in this format: {\"vendor\":string,\"date\":\"YYYY-MM-DD\" or \"\",\"total\":number (gross total paid),\"vat\":number (VAT/tax amount, 0 if none shown),\"currency\":\"GBP\"|\"EUR\"|\"USD\"|other 3-letter code,\"category\":one of "+JSON.stringify(CATS)+",\"payment\":\"Card\"|\"Cash\"|\"Bank transfer\"|\"Other\",\"ref\":receipt or invoice number or \"\",\"note\":short description of what was bought}. Use null or \"\" for anything not visible; never guess numbers.",{images:[cur.blob],modelTier:"quick"});
+   x=await sample.json("Read this receipt image. The vendor is the shop or business trading name (logo or top line), never an address, card-terminal text or slogan. Return ONLY JSON in this format: {\"vendor\":string,\"date\":\"YYYY-MM-DD\" or \"\",\"total\":number (gross total paid),\"vat\":number (VAT/tax amount, 0 if none shown),\"currency\":\"GBP\"|\"EUR\"|\"USD\"|other 3-letter code,\"category\":one of "+JSON.stringify(CATS)+",\"payment\":\"Card\"|\"Cash\"|\"Bank transfer\"|\"Other\",\"ref\":receipt or invoice number or \"\",\"note\":short description of what was bought}. Use null or \"\" for anything not visible; never guess numbers.",{images:[cur.blob],raw:f,modelTier:"quick"});
   }catch(e){$("status").textContent="Automatic reading failed ("+((e&&e.code)||"error")+"). Enter details by hand."}
  }
  if(sample&&!x.vendor&&!$("status").textContent.includes("failed"))$("status").textContent="Vendor not detected. Please check the details.";
